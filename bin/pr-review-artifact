@@ -3,7 +3,7 @@
 HTML file. Fixed template, no LLM: same review outputs in, same page out.
 
 Input : a review run dir (the one holding manifest.json + per-PR review_dir/).
-        Defaults to the newest run under the pr-review-queue state dir.
+        Defaults to the newest run under the pr-review state dir.
 Output: <run_dir>/review-artifact.html (override with --out).
 
 Per PR it renders the postable comment (DRAFT-COMMENT.md), the inline comments
@@ -21,12 +21,12 @@ import argparse, glob, html, json, os, re, subprocess, sys, datetime
 STATE_BASE = os.environ.get(
     "PR_REVIEW_HOME",
     os.path.join(os.environ.get("XDG_STATE_HOME", os.path.expanduser("~/.local/state")),
-                 "pr-review-queue"),
+                 "pr-review"),
 )
 
 
 def newest_run():
-    hits = glob.glob(os.path.join(STATE_BASE, "*", "queue", "*", "manifest.json"))
+    hits = glob.glob(os.path.join(STATE_BASE, "*", "reviews", "*", "manifest.json"))
     if not hits:
         sys.exit(f"pr-review-artifact: no runs found under {STATE_BASE} (pass RUN_DIR explicitly)")
     return os.path.dirname(max(hits, key=os.path.getmtime))

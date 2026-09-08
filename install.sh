@@ -29,10 +29,10 @@ if [ -t 0 ] && [ -z "${PR_REVIEW_WT_BASE:-}" ]; then
   read -r ans || true
   [ -n "${ans:-}" ] && WT_BASE_DEFAULT="${ans/#\~/$HOME}"
 fi
-CFG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/pr-review-queue"
+CFG_DIR="${XDG_CONFIG_HOME:-${HOME}/.config}/pr-review"
 mkdir -p "$CFG_DIR"
 cat > "$CFG_DIR/config" <<EOF
-# pr-review-queue configuration (written by install.sh; edit freely).
+# pr-review configuration (written by install.sh; edit freely).
 # Where per-PR worktrees are created: <base>/<repo>-pr<NNNN>. An explicit
 # PR_REVIEW_WT_BASE in your environment overrides this.
 : "\${PR_REVIEW_WT_BASE:=${WT_BASE_DEFAULT}}"
@@ -42,6 +42,6 @@ echo "worktree base -> ${WT_BASE_DEFAULT}  (config: ${CFG_DIR}/config)"
 echo
 case ":${PATH}:" in
   *":${BIN}:"*) : ;;
-  *) echo "WARNING: ${BIN} is not on your PATH — add it so 'pr-review-queue' resolves." ;;
+  *) echo "WARNING: ${BIN} is not on your PATH — add it so 'pr-review' resolves." ;;
 esac
 echo "installed."

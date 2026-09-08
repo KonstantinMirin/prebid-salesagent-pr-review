@@ -1,139 +1,171 @@
 ---
-name: pr-review-queue
+name: pr-review
 description: >
-  Automated multi-agent PR review. For the PRs you name (or pr-radar's RE-REVIEW +
-  NEVER-REVIEWED buckets), checks each out safely, fans out 8 review agents
-  (dry, testing, python-practices, consistency, layering, adcp-grounding,
-  ratchet-allowlists, bdd-grounding), and synthesizes a draft review comment per PR.
-  Draft-only — you approve, then it posts. Use for "review my PR queue", "run the PR
-  review pipeline".
-args: "[PR...]  (empty = pull candidates from pr-radar)"
+  Review one pull request thoroughly against a written standard. Prepares the PR's
+  diff, intent and prior review history, reads it through ten passes (an intent pass,
+  eight dimensional reviewers, and an architecture pass), and synthesizes a draft
+  review you read in full and approve before anything is posted. Drives one PR that
+  you name. Use for "review PR 1234", "do a proper review of this PR".
+args: "<PR>  (exactly one pull request number)"
 ---
 
-# PR Review Queue
+# PR review
 
-Automates the manual loop: pr-radar → checkout → 8 review agents → synthesis →
-deterministic local review artifact → you approve → post.
+You have chosen a pull request to review. This skill helps you read it properly: it
+prepares the inputs, applies a written reviewing standard from several angles, and
+produces a draft you edit and approve. It posts nothing on its own.
 
-Three layers. You run this skill; it drives all three and STOPS for your approval
-before anything reaches GitHub. There is no separate orchestration engine — the skill
-itself fans the agents out (Layer 2), so it works anywhere the agents and `bin/`
-scripts are installed.
-
-The shared reviewing bar lives in [`references/review-policy.md`](references/review-policy.md)
-and the synthesis contract in [`references/synthesis.md`](references/synthesis.md).
-Both are resolved from this skill's installed directory
-(`~/.claude/skills/pr-review-queue/references/`). Edit them to tune the review — the
-whole skill dir is symlinked into `~/.claude/skills`, so changes take effect with no
+**The standard is the point.** [`references/review-policy.md`](references/review-policy.md)
+is the bar every finding is graded against, [`references/review-voice.md`](references/review-voice.md)
+is the stance and the prose the review is written in, and
+[`references/synthesis.md`](references/synthesis.md) is the contract for the postable
+body. They are the transferable part of this repository and are worth reading on their
+own, whether or not you use the machinery below. Edit them to tune the review — the
+skill directory is symlinked into `~/.claude/skills`, so changes take effect with no
 re-install.
 
-## 1. Scout + setup (Layer 1)
+**Scope, deliberately.** One PR, named by you. There is no discovery, no queue, and no
+way to ask this tool what to review next. Reviewing is a judgement you make about a
+change you chose to look at; the machinery helps you be thorough and consistent, and it
+never decides what deserves your attention or what gets said.
 
-Run the driver to prepare review inputs. Pass the PR numbers the user picked; if none
-were given, the driver pulls candidates from pr-radar.
+## 1. Prepare the inputs
 
 ```bash
-pr-review-queue manifest $ARGUMENTS
+pr-review prepare <PR>
 ```
 
-This prints (and saves) a `manifest.json` with, per PR: the author diff, changed
-files, prior human review comments, and a sibling worktree at
-`<worktree-base>/<repo>-pr<NNNN>` (branch `pr-<NNNN>-review`; the base is set at install,
-default `~/projects`, overridable with `PR_REVIEW_WT_BASE`). The review agents grep that
-worktree, so the driver brings it to the **exact PR head the diff was built from** on
-every run — fast-forward on a lag, hard-reset on a divergence (the old HEAD stays
-recoverable via `git reflog`). These worktrees are disposable: worktree ≡ diff scope is
-one snapshot. Layer 2 must NOT re-fetch or reset — that would drift the tree newer than
-the diff the agents are grading.
+Prints and saves a `manifest.json` with the author diff, changed files, prior human
+review comments, the deterministically-fetched **intent** (`pr-intent.md` — the PR
+description plus the full text of every issue it closes, i.e. what the PR is FOR), and
+a sibling worktree at `<worktree-base>/<repo>-pr<NNNN>` on branch `pr-<NNNN>-review`
+(base configurable at install, default `~/projects`, overridable with
+`PR_REVIEW_WT_BASE`). Read the worktree's real path from the manifest's `checkout`
+field rather than reconstructing it.
 
-## 2. Review fan-out + synthesis (Layer 2)
+The review passes grep that worktree, so `prepare` brings it to the **exact PR head the
+diff was built from** — fast-forward on a lag, hard-reset on a divergence (the old HEAD
+stays recoverable via `git reflog`). Worktree ≡ diff scope is one snapshot: the review
+passes must NOT re-fetch or reset, or the tree drifts newer than the diff being graded.
 
-For each PR in the manifest, drive two stages. Process PRs one at a time (or a few in
-parallel if the run is large) — within a PR, run the 8 reviewers concurrently.
+A PR that GitHub reports as CONFLICTING is refused with a printed reason — its
+three-dot diff will shift once the author rebases. Override with
+`PR_REVIEW_INCLUDE_CONFLICTING=1` when you want the architectural read anyway and
+accept that line anchors may move.
 
-**Stage 1 — fan out the 8 review agents in parallel.** In a SINGLE message, spawn all
-eight via the Task tool. Each agent's prompt is: the full text of
-`references/review-policy.md`, followed by the PR inputs (absolute paths from the
-manifest: `diff`, `changed_files`, `checkout`, `prior_comments`) and this instruction —
-"Read your own agent definition for your dimension's checklist and finding format,
-apply it to the diff, read the prior-comments file first, and write your findings to
-`<review_dir>/review-<name>.md`. Do not modify any source file; your final message is a
-one-line status only." The eight agent types:
+## 2. Read the PR
 
-| agent type | dimension |
+Four stages, in order. Every prompt below includes the full text of
+`references/review-policy.md` plus the PR inputs from the manifest (`intent`, `diff`,
+`changed_files`, `checkout`, `prior_comments`).
+
+**Stage 0 — intent.** Spawn ONE `review-intent` agent: "You run FIRST. Read
+`pr-intent.md` (the PR and the full text of every issue it closes). Read your own agent
+definition. Establish the frame: what the issues REQUIRED, the architecturally-correct
+shape of that solution, the invariants a sound design guarantees, and a verdict — does
+the PR ACHIEVE the goal, is it PARTIAL, or has it DRIFTED into patching an unsound
+approach? Write to `<review_dir>/review-intent.md`; final message is a one-line status
+only." Everything downstream is graded against this frame.
+
+**Stage 1 — the eight dimensions, in parallel.** In a SINGLE message, spawn all eight
+via the Task tool: "FIRST read `review-intent.md` and `pr-intent.md` — grade against
+what the PR is FOR. Then read your own agent definition for your dimension's checklist
+and finding format, apply it to the diff, read the prior-comments file, and write your
+findings to `<review_dir>/review-<name>.md`. Do not modify any source file; your final
+message is a one-line status only."
+
+| agent | dimension |
 |---|---|
 | `review-dry` | logic duplication / missing abstraction |
-| `review-testing` | test quality — behavior vs mock theater |
+| `review-testing` | test quality — behaviour vs mock theatre |
 | `review-python-practices` | Pythonic idioms, Pydantic, SQLAlchemy 2.0, async |
 | `review-consistency` | naming, error/response shape, convention drift |
-| `review-layering` | transport vs business vs repo vs adapter boundaries |
-| `review-adcp-grounding` | protocol-behavior changes cite the pinned AdCP spec |
+| `review-layering` | transport vs business vs repository vs adapter boundaries |
+| `review-adcp-grounding` | protocol-behaviour changes cite the pinned AdCP spec |
 | `review-ratchet-allowlists` | structural-guard / duplication / xfail allowlists only shrink |
-| `review-bdd-grounding` | behavior graded by wired BDD across all four transports |
+| `review-bdd-grounding` | behaviour graded by wired BDD across all four transports |
 
-**Stage 2 — synthesize.** Once a PR's eight `review-*.md` exist, spawn ONE synthesis
-agent whose prompt is the full text of `references/synthesis.md` plus the same PR
-inputs. It dedups, verifies each finding against the checkout, distills patterns, runs
-the voice pass over `references/review-voice.md` LAST, and writes three artifacts:
-`FINDINGS.md` (full internal working doc), `DRAFT-COMMENT.md` (the postable review
-**body**), and `REVIEW-INLINE.json` (inline comments anchored to diff lines). It never
-posts.
+**Stage 2 — architecture (directed).** Once the eight `review-*.md` exist, spawn ONE
+`review-architecture` agent: "You run LAST. Read every `<review_dir>/review-*.md` as
+your symptom set FIRST, then the diff and tree. Read your own agent definition for the
+format and the two canonical diseases. Group the findings into clusters that share one
+design root; for each, name the design fault (pre-existing or introduced), rank the
+remedy, prescribe the correct architecture and the smallest change toward it, and fold
+the narrow symptoms under it. Write to `<review_dir>/review-architecture.md`." This is
+the smell-as-symptom lens: it turns "fifteen copy-pastes" into "this design choice is
+wrong, here is the correct one".
 
-If you only need to re-format an existing run (e.g. after editing `synthesis.md` or the
-voice guide), re-run Stage 2 alone over the `review-*.md` already on disk — the eight
-dimension reviews do not need to re-run.
+**Stage 3 — synthesize.** Spawn ONE synthesis agent whose prompt is the full text of
+`references/synthesis.md` plus the same PR inputs. It treats `review-architecture.md`
+as the spine, dedups, verifies each finding against the checkout, distills patterns,
+runs the voice pass over `references/review-voice.md` LAST, and writes
+`full-findings.md` (the complete working document), `DRAFT-COMMENT.md` (the postable
+body) and `REVIEW-INLINE.json` (inline comments anchored to diff lines). It never posts.
 
-The bar in one line: **ONE fix tier — Should fix — no "nice to have".** Scope +
-is-it-a-smell, not importance. DRY, type-safety (`Any`/`dict` where a concrete type
-exists), layer/boundary, missing coverage, and single-transport grading are all Should
-fix, each diagnosed to its architectural root. Never soften a DRY/in-scope smell to
-"optional" or defer it behind an unverified issue number. Wired BDD across all four
-transports is the verification bar; unit tests are not functional proof. Guard
-allowlists may only shrink. Out-of-scope-but-real → Notes, with the reason. A
-maintainer's still-unaddressed prior item leads its section, flagged respectfully. Two
-standing checks: for every behavior the diff changes, ask "which BDD test grades this,
-and does it execute?"; and reconcile with prior rounds in the body — credit what was
-fixed, own anything you previously softened that has since slid. The full text of all
-this is `references/review-policy.md`; do not restate a shorter, drifting copy.
+To re-format an existing review after editing `synthesis.md` or the voice guide, re-run
+Stage 3 alone over the `review-*.md` already on disk.
 
-## 3. Present + post (Layer 3)
+## The bar, in one line
 
-**Presentation is a script, not a vibe.** Do NOT hand-assemble a summary or hand-write
-an HTML page each run — the layout must be identical every time. Build the local review
-artifact with the deterministic assembler and open it:
+**ONE fix tier — Should fix — no "nice to have".** Scope and is-it-a-smell, not
+importance. DRY, type-safety (`Any`/`dict` where a concrete type exists), layer and
+boundary violations, missing coverage, and single-transport grading are all Should fix,
+each diagnosed to its architectural root. Never soften an in-scope smell to "optional"
+or defer it behind an unverified issue number. Wired BDD across all four transports is
+the verification bar; unit tests are not functional proof. Guard allowlists may only
+shrink.
+
+**Rank the remedy before prescribing it.** Make the wrong state unrepresentable — a real
+type, a constructor that requires the field, one registration seam — before you reach
+for a build-time check, a guard, or a test. A guard over a property that types could
+have owned is a design finding, not a testing win. This never licenses unverified
+behaviour: anything crossing a wire or a database still needs the four-transport bar.
+
+**The review is written from one premise: you want this contributor to succeed**, and
+precision is how you help them. Open by answering any question the author asked and
+never got an answer to. State the bar as two requirements — conforms to the
+architecture, verified by tests that actually run — then name what they got RIGHT and
+say you are not asking them to change it. Every item carries a **Fix:** and a
+done-condition they can evaluate alone, and cites the closest existing example in the
+tree to copy rather than describing a shape. Where a guard told them they were
+compliant, or a convention was real but undiscoverable, say so in the review's own "On
+our side" section — those are the project's failures, not theirs. Never offer to write
+their tests or their fix. A maintainer's still-unaddressed prior item leads its section
+and carries one compact "↩ raised \<date\>, still open" marker; the fact does the work,
+so the review never has to characterise the author.
+
+The full text is `references/review-policy.md` and `references/review-voice.md`; do not
+restate a shorter, drifting copy.
+
+## 3. Read it, then post it
+
+**Presentation is a script, not a vibe.** Build the artifact and read it:
 
 ```bash
-pr-review-queue artifact --open        # newest run -> <run_dir>/review-artifact.html
-# or a specific run:  pr-review-queue artifact <run_dir> --open
+pr-review artifact --open
 ```
 
-`pr-review-artifact` renders ONE self-contained local HTML file from the run's
-`manifest.json` + each PR's `DRAFT-COMMENT.md` / `REVIEW-INLINE.json` / `FINDINGS.md`:
-a summary table (PR number, title, author, last-updated, state, inline count) followed,
-per PR, by the postable comment, the inline comments, and the full findings
-(collapsed). This IS the presentation of `FINDINGS.md` in full — the maintainer reasons
-over the complete data in the page, not a chat distillation. Point the user at the
-file; do not paraphrase it back.
+`pr-review-artifact` renders ONE self-contained local HTML file from the manifest plus
+`DRAFT-COMMENT.md` / `REVIEW-INLINE.json` / `full-findings.md`: the postable comment,
+the inline comments, and the full findings. **This is the review you are accountable
+for** — read the complete findings here, not a summary of them. Edit the body or the
+inline JSON and re-run `pr-review artifact` to regenerate; same input, same page.
 
-Then, per PR:
-1. The artifact is the working surface. If the user edits the body or the inline JSON,
-   re-run `pr-review-queue artifact` to regenerate (same input -> same page).
-2. Wait for explicit approval per PR.
-3. Preview the exact payload, then on approval post it as ONE GitHub review (body +
-   inline comments at the cited diff lines; anchors are validated against the diff,
-   out-of-diff ones dropped with a warning):
+Then preview the exact payload, and post it as ONE GitHub review (body plus inline
+comments at the cited diff lines; anchors are validated against the diff, out-of-diff
+ones dropped with a warning):
 
 ```bash
-pr-review-queue post <PR> --preview   # show body + inline anchors, post nothing
-pr-review-queue post <PR>             # post the review
+pr-review post <PR> --preview   # show body + inline anchors, post nothing
+pr-review post <PR>             # post the review
 ```
 
-Do NOT post without per-PR approval. Do NOT batch-post silently.
+Nothing reaches GitHub until you have read the draft and said so.
 
 ## Cleanup
 
-After posting (or to reclaim disk), prune the driver-owned checkouts:
+Prune the driver-owned checkout when you are done:
 
 ```bash
-pr-review-queue clean
+pr-review clean
 ```

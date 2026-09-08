@@ -49,13 +49,13 @@ REPO="${PR_REVIEW_REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner 2>
 REPO_URL="https://github.com/${REPO}.git"
 REPO_SLUG="${REPO//\//-}"
 # Outputs live under XDG state, keyed by repo — never in the target tree.
-BASE_DIR="${PR_REVIEW_HOME:-${XDG_STATE_HOME:-${HOME}/.local/state}/pr-review-queue}/${REPO_SLUG}"
+BASE_DIR="${PR_REVIEW_HOME:-${XDG_STATE_HOME:-${HOME}/.local/state}/pr-review}/${REPO_SLUG}"
 # Checkouts live in sibling worktrees named <repo-dir>-pr<NNNN> on branch
 # pr-<NNNN>-review. They are disposable: `manifest` resets each to the PR head the
 # diff was built from so the agents grep the code they actually review.
 # Optional config (written by install.sh) sets PR_REVIEW_WT_BASE when it is not
 # already in the environment; an explicit env var always wins.
-PR_REVIEW_CFG="${XDG_CONFIG_HOME:-${HOME}/.config}/pr-review-queue/config"
+PR_REVIEW_CFG="${XDG_CONFIG_HOME:-${HOME}/.config}/pr-review/config"
 [ -f "$PR_REVIEW_CFG" ] && . "$PR_REVIEW_CFG"
 WT_BASE="${PR_REVIEW_WT_BASE:-${HOME}/projects}"
 WT_PREFIX="$(basename "$ROOT")-pr"
@@ -250,7 +250,7 @@ cmd_manifest() {
   [ "${#prs[@]}" -eq 1 ] || die "usage: pr-review prepare <PR>  (exactly one PR number)"
   local stamp run_dir
   stamp="$(date +%d%m%y_%H%M)"
-  run_dir="${BASE_DIR}/queue/${stamp}"
+  run_dir="${BASE_DIR}/reviews/${stamp}"
   mkdir -p "$run_dir"
 
   local entries="[]" reviewed=0 skipped=""
@@ -289,7 +289,7 @@ cmd_post() {
     --preview) preview=1; shift;;
     *) shift;; esac; done
   if [ -z "$dir" ]; then
-    dir="$(ls -dt "${BASE_DIR}/queue/"*/"pr${pr}" 2>/dev/null | head -1)"
+    dir="$(ls -dt "${BASE_DIR}/reviews/"*/"pr${pr}" 2>/dev/null | head -1)"
   fi
   [ -n "$dir" ] || die "no review dir for PR #${pr} (pass --dir)"
   local draft="${dir}/DRAFT-COMMENT.md" inline="${dir}/REVIEW-INLINE.json" diff="${dir}/pr.diff"
@@ -354,15 +354,15 @@ PY
 # Print a paste-ready hydration prompt so a fresh session (opened anywhere,
 # including inside the PR's sibling worktree) can pick up this PR's review with
 # full context. The review artifacts live in the MAIN repo under
-# .claude/code-review/queue/<stamp>/pr<NNNN>/ and are reachable by absolute path
+# .claude/code-review/reviews/<stamp>/pr<NNNN>/ and are reachable by absolute path
 # from any cwd, so no copying into the worktree is needed. Prompt -> stdout
-# (pipe it: `claude "$(bin/pr-review-queue hydrate 1537)"`); status -> stderr.
+# (pipe it: `claude "$(bin/pr-review hydrate 1537)"`); status -> stderr.
 cmd_hydrate() {
   local pr="$1"; shift || true
   local dir=""
   while [ $# -gt 0 ]; do case "$1" in --dir) dir="$2"; shift 2;; *) shift;; esac; done
   if [ -z "$dir" ]; then
-    dir="$(ls -dt "${BASE_DIR}/queue/"*/"pr${pr}" 2>/dev/null | head -1)"
+    dir="$(ls -dt "${BASE_DIR}/reviews/"*/"pr${pr}" 2>/dev/null | head -1)"
   fi
   [ -n "$dir" ] || die "no review dir for PR #${pr} (run 'manifest ${pr}' first, or pass --dir)"
   local wt="${WT_BASE}/${WT_PREFIX}${pr}"
