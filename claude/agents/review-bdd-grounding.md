@@ -110,9 +110,11 @@ the scenario claims a thoroughness that never executes.
   local edit. "It will silently revert" is false; do not claim it.
 - The real check is correctness, not location: where a scenario diverged from the
   pinned schema, was it corrected with a comment citing the exact AdCP version + JSON
-  file (e.g. `# corrected to AdCP enums/media-buy-status.json @ 3.1.0-beta.3`)?
-  Cite the version the repo currently PINS (`3.1.0-beta.3`, per docs/adcp-spec-version.md),
-  NOT a bare commit hash — `v3.1-04f59d2d5` is a stale anchor ~226 commits behind beta.3.
+  file (e.g. `# corrected to AdCP enums/media-buy-status.json @ 3.1.1`)?
+  Cite the version the repo currently PINS (`3.1.1`, via `adcp==6.6.0` — per
+  docs/adcp-spec-version.md and the pyproject pin, which win over CLAUDE.md's
+  "AdCP Spec Version" section when it lags), NOT a bare commit hash: `v3.1-04f59d2d5`
+  is a stale anchor. Schemas are at `/srv/ws/salesagent/adcp/dist/schemas/3.1.1/`.
 
 ### BG-6: Assertions are on the wire, through the guarded helpers, and non-trivial
 - Do the Then steps assert on the wire THROUGH the guarded harness helpers, never

@@ -29,15 +29,29 @@ everything else — including the installed `adcp` SDK — is derived and can di
 ## Before You Start
 
 1. Read `CLAUDE.md` — the "Spec-Grounding Gate" and "AdCP Spec Version" sections.
+   NOTE: `CLAUDE.md`'s "AdCP Spec Version" section is known to lag. Where it
+   disagrees with `docs/adcp-spec-version.md` + the `adcp` pin in `pyproject.toml`,
+   those two win — they are the pin the CI guard enforces.
 2. Confirm the authoritative version: the version the repo currently PINS
-   (AdCP `3.1 GA`), UNLESS a bump/migration to a different
+   (AdCP `3.1.1`, via `adcp==6.6.0`), UNLESS a bump/migration to a different
    target is in flight — then that TARGET is the pin. Check `docs/adcp-spec-version.md`.
-3. Locate the spec sources (repo `github.com/adcontextprotocol/adcp`; if you keep a
-   local checkout — e.g. at `~/projects/adcp` — grep it directly, otherwise fetch):
-   - prose: `dist/docs/<version>/building/implementation/*.mdx`
-   - graded executable contract: `dist/compliance/<version>/*.yaml`
-   - pinned enum/schema refs for BDD semantics AdCP 3.1 GA.
+3. Locate the spec sources (repo `github.com/adcontextprotocol/adcp`, local checkout
+   at `/srv/ws/salesagent/adcp`). The tree is versioned per release; resolve the
+   pinned version's directory, then search WITHIN it — the layout is nested, so
+   glob recursively rather than assuming a flat directory:
+   - prose: `dist/docs/<version>/**/*.mdx` (implementation guidance lives under
+     `building/{by-layer,operating,concepts,cross-cutting}/`, plus the per-domain
+     trees `media-buy/`, `creative/`, `governance/`, `signals/`)
+   - graded executable contract: `dist/compliance/<version>/**/*.yaml` (grouped into
+     `universal/`, `protocols/`, `domains/`, `specialisms/`, `test-kits/`,
+     `test-vectors/`; start from `index.json`)
+   - enum/schema refs for BDD semantics: `dist/schemas/<version>/`
+   Verify the directory exists before citing it; if the pinned version is absent,
+   `git -C /srv/ws/salesagent/adcp fetch origin` and say so rather than silently
+   citing a neighbouring version.
 4. Treat the installed `adcp-client-python` SDK as a CROSS-CHECK, never the authority.
+   It resolves only inside the project venv — use `uv run python -c "import adcp; ..."`
+   from the repo root, not a bare `python3`.
 
 ## Changed Function Traversal (do this BEFORE the checklist)
 
@@ -142,7 +156,7 @@ Write your findings to the assigned output file using this format:
 - **File**: `path/to/file.py:line`
 - **Spec ref**: `<dist/... file @ version>` or "no citation found"
 - **Description**: What behavior changed and how its grounding is wrong/absent
-- **Reproduction**: `<command — e.g. git show v3.1.0-beta.3:dist/schemas/3.1.0-beta.3/enums/error-code.json>` (cite the PINNED version, never a bare hash like `04f59d2d5`)
+- **Reproduction**: `<command — e.g. git -C /srv/ws/salesagent/adcp show origin/main:dist/schemas/3.1.1/enums/error-code.json>` (cite the PINNED version path, never a bare hash like `04f59d2d5`)
 - **Recommended fix**: Cite <exact file@version> / correct the drifted side / assert
   on the wire through `assert_wire_error(code, ...)` (or `wire_field`/`wire_dict` for
   success paths)

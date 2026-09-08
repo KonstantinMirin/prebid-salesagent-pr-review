@@ -1,25 +1,28 @@
 #!/usr/bin/env bash
 #
-# pr-review-queue — Layer 1 (scout/setup) + Layer 3 (post) for the automated
-# PR-review pipeline. Layer 2 (the 8-agent fan-out + synthesis) is driven by the
-# pr-review-queue skill, which consumes the manifest this script emits.
+# pr-review — prepare the inputs for reviewing ONE pull request, and post the review
+# you approved. The reading itself (the agent passes + synthesis) is driven by the
+# pr-review skill, which consumes the manifest this script emits.
+#
+# SCOPE, DELIBERATELY: one PR, named on the command line. There is no discovery, no
+# queue, no bucket list, and no way to ask this tool what to review next. You choose
+# the pull request; the machinery helps you read it thoroughly against a written
+# standard; you read the findings in full and approve the review before it is posted.
 #
 # WORKTREES: Checkouts use sibling worktrees <WT_BASE>/<repo>-pr<NNNN> (WT_BASE is
 # configurable — PR_REVIEW_WT_BASE or the install config; defaults to ~/projects)
-# (branch pr-<NNNN>-review). They are DISPOSABLE: each `manifest` run brings the
+# (branch pr-<NNNN>-review). They are DISPOSABLE: each `prepare` run brings the
 # tree to the exact PR head the diff was built from ($fetched) — fast-forward on a
 # lag, hard-reset on a divergence (old HEAD recoverable via reflog). The review
-# agents grep this tree, so worktree ≡ diff scope must hold as one snapshot; Layer 2
-# must NOT re-fetch, or the tree would drift newer than the diff it grades.
+# agents grep this tree, so worktree ≡ diff scope must hold as one snapshot; the
+# review passes must NOT re-fetch, or the tree would drift newer than the diff.
 #
 # Subcommands:
-#   manifest [PR...]     Prepare review inputs and print a JSON manifest to stdout.
-#                        With no PR args, pulls candidates from pr-radar's
-#                        STALLED (reviewed, author pushed) + UNSEEN-BY-YOU
-#                        (never engaged) buckets. PRs GitHub reports as
-#                        CONFLICTING are skipped with a printed notice — their
+#   prepare <PR>         Prepare review inputs and print a JSON manifest to stdout.
+#                        Exactly one PR number is required. A PR GitHub reports as
+#                        CONFLICTING is refused with a printed reason — its
 #                        three-dot diff will shift once the author rebases, so
-#                        reviewing them now wastes a pass. Override with
+#                        reviewing it now wastes the pass. Override with
 #                        PR_REVIEW_INCLUDE_CONFLICTING=1.
 #   post <PR> [--preview] [--dir D]
 #                        Post the approved review for a PR (Layer 3): body +
@@ -40,9 +43,9 @@ set -euo pipefail
 # written into that repo's tree — worktrees live in WT_BASE and all review
 # outputs live in BASE_DIR, both OUTSIDE the target repo, so this tool leaves no
 # footprint in the project it reviews.
-ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pr-review-queue: not inside a git repo" >&2; exit 1; }
+ROOT="$(git rev-parse --show-toplevel 2>/dev/null)" || { echo "pr-review: not inside a git repo" >&2; exit 1; }
 REPO="${PR_REVIEW_REPO:-$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null)}"
-[ -n "${REPO:-}" ] || { echo "pr-review-queue: cannot determine repo (set PR_REVIEW_REPO=owner/name)" >&2; exit 1; }
+[ -n "${REPO:-}" ] || { echo "pr-review: cannot determine repo (set PR_REVIEW_REPO=owner/name)" >&2; exit 1; }
 REPO_URL="https://github.com/${REPO}.git"
 REPO_SLUG="${REPO//\//-}"
 # Outputs live under XDG state, keyed by repo — never in the target tree.
@@ -58,36 +61,61 @@ WT_BASE="${PR_REVIEW_WT_BASE:-${HOME}/projects}"
 WT_PREFIX="$(basename "$ROOT")-pr"
 
 log() { printf '  %s\n' "$*" >&2; }
-die() { printf 'pr-review-queue: %s\n' "$*" >&2; exit 1; }
+die() { printf 'pr-review: %s\n' "$*" >&2; exit 1; }
 
-# ── candidate discovery ───────────────────────────────────────────────────────
-# Parse pr-radar's plain-text (ANSI-stripped when piped) actionable buckets into a
-# list of PR numbers. pr-radar buckets every open PR by the action YOU owe; we grab
-# the four where there is someone else's DIFF to review:
-#   RE-REVIEW      — you reviewed, the author has pushed commits since (re-review).
-#   NEVER REVIEWED — an open PR by others with no human review yet (first pass).
-#   STALLED        — someone else reviewed, author pushed, idle > staleness window.
-#   UNSEEN BY YOU  — others engaged, you never have (first look for you).
-# Deliberately excluded: DISCUSS (no new commits — a reply to weigh in on, not a
-# diff), RESPOND (your OWN PRs), WAITING ON AUTHOR (ball is in the author's court).
-# Header text is the only signal pr-radar exposes (no JSON mode); key on the stable
-# uppercase labels. NOTE: pr-radar was refactored to split the old catch-all STALLED
-# into RE-REVIEW (fresh push) + STALLED (idle) — if a new push stops surfacing here,
-# check that pr-radar's header labels still match these patterns. Bucket-header lines
-# also start with ━━━, but the grab rules run first and `next` past the /^━━━/
-# terminator, so a grabbed bucket ends only at the next header (grabbed or excluded).
-radar_candidates() {
-  local radar
-  radar="$(command -v pr-radar || echo "${HOME}/.local/bin/pr-radar")"
-  [ -x "$radar" ] || die "pr-radar not found (looked at $radar)"
-  "$radar" 2>/dev/null | awk '
-    /RE-REVIEW/            { grab=1; next }
-    /NEVER REVIEWED/       { grab=1; next }
-    /STALLED/              { grab=1; next }
-    /UNSEEN BY YOU/        { grab=1; next }
-    /^━━━/                 { grab=0 }
-    grab && match($0, /#[0-9]+/) { print substr($0, RSTART+1, RLENGTH-1) }
-  '
+gh_read_retry() {
+  local max=5 attempt=1 wait=3 out rc
+  while :; do
+    if out="$("$@" 2>/tmp/prq-gh-err.$$)"; then printf '%s' "$out"; rm -f /tmp/prq-gh-err.$$; return 0; fi
+    rc=$?
+    if ! grep -qiE 'HTTP 50[234]|timeout|timed out|secondary rate limit|abuse detection' /tmp/prq-gh-err.$$; then
+      cat /tmp/prq-gh-err.$$ >&2; rm -f /tmp/prq-gh-err.$$; return "$rc"
+    fi
+    if [ "$attempt" -ge "$max" ]; then
+      log "gh: transient failure after ${max} attempts: $(head -c 120 /tmp/prq-gh-err.$$)"
+      rm -f /tmp/prq-gh-err.$$; return "$rc"
+    fi
+    log "gh: transient failure (attempt ${attempt}/${max}); retrying in ${wait}s"
+    sleep "$wait"; wait=$((wait * 2)); attempt=$((attempt + 1))
+  done
+}
+
+capture_intent() {
+  local pr="$1" out="$2"
+  local body closes n
+  body="$(gh_read_retry gh pr view "$pr" --repo "$REPO" --json title,body \
+    -q '"# " + .title + "\n\n" + (.body // "(no description)")' 2>/dev/null)" \
+    || body="(PR metadata unavailable)"
+  {
+    echo "# What PR #${pr} is for — the goal to review against"
+    echo
+    echo "Deterministically fetched: the PR description and the full text of every issue"
+    echo "it closes. The review's FIRST question is whether the PR achieves THIS goal via"
+    echo "an architecturally correct approach; everything else is downstream of that."
+    echo
+    echo "## PR description"
+    echo
+    echo "$body"
+    echo
+    echo "## Issues this PR closes (the requirements)"
+    echo
+    closes="$(gh_read_retry gh pr view "$pr" --repo "$REPO" \
+      --json closingIssuesReferences -q '.closingIssuesReferences[]?.number' 2>/dev/null)"
+    if [ -z "$closes" ]; then
+      echo "_No closing-issue reference found. Infer the goal from the PR description +"
+      echo "title above — and if the PR's own purpose is unclear or unstated, say so: an"
+      echo "unarticulated goal is itself a finding._"
+    else
+      while IFS= read -r n; do
+        [ -n "$n" ] || continue
+        echo "### #${n}"
+        gh_read_retry gh issue view "$n" --repo "$REPO" --json number,title,state,body \
+          -q '"**" + .title + "**  (" + .state + ")\n\n" + (.body // "(no body)")' 2>/dev/null \
+          || echo "_(issue #${n} could not be fetched)_"
+        echo
+      done <<< "$closes"
+    fi
+  } > "$out"
 }
 
 # ── mergeability gate ─────────────────────────────────────────────────────────
@@ -170,6 +198,7 @@ prepare_pr() {
   git -C "$ROOT" diff --name-only "${base_sha}...${fetched}" > "${dir}/changed-files.txt" || true
 
   capture_prior_comments "$pr" "${dir}/prior-comments.md"
+  capture_intent "$pr" "${dir}/pr-intent.md"
 
   # Sibling worktree at ${WT_BASE}/<repo>-pr<NNNN> on branch pr-<NNNN>-review.
   # Tree context for sibling greps only — scope is the local git diff above.
@@ -208,16 +237,17 @@ prepare_pr() {
       review_dir:$dir, checkout:$checkout,
       diff:($dir+"/pr.diff"), changed_files:($dir+"/changed-files.txt"),
       prior_comments:($dir+"/prior-comments.md"),
+      intent:($dir+"/pr-intent.md"),
       draft:($dir+"/DRAFT-COMMENT.md")}'
 }
 
+# ONE PR, named explicitly. There is deliberately no way to discover, enumerate, or
+# sweep a set of PRs from here: you choose the pull request you are going to review,
+# and you read the result in full before any of it reaches GitHub. Reviewing is a
+# judgement you make, not a batch you run.
 cmd_manifest() {
   local -a prs=("$@")
-  if [ "${#prs[@]}" -eq 0 ]; then
-    mapfile -t prs < <(radar_candidates | sort -un)
-    [ "${#prs[@]}" -gt 0 ] || die "no candidates from pr-radar and no PRs given"
-    log "candidates from pr-radar: ${prs[*]}"
-  fi
+  [ "${#prs[@]}" -eq 1 ] || die "usage: pr-review prepare <PR>  (exactly one PR number)"
   local stamp run_dir
   stamp="$(date +%d%m%y_%H%M)"
   run_dir="${BASE_DIR}/queue/${stamp}"
@@ -380,12 +410,12 @@ cmd_clean() {
 main() {
   local sub="${1:-}"; shift || true
   case "$sub" in
-    manifest) cmd_manifest "$@";;
+    prepare|manifest) cmd_manifest "$@";;
     post)     cmd_post "$@";;
     hydrate)  cmd_hydrate "$@";;
     artifact) cmd_artifact "$@";;
     clean)    cmd_clean "$@";;
-    *) die "usage: pr-review-queue {manifest [PR...] | post <PR> [--preview] [--dir D] | hydrate <PR> | artifact [DIR] [--open] | clean}";;
+    *) die "usage: pr-review {prepare <PR> | post <PR> [--preview] [--dir D] | hydrate <PR> | artifact [DIR] [--open] | clean}";;
   esac
 }
 main "$@"
