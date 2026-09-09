@@ -12,6 +12,29 @@ mkdir -p "$BIN" "$CLAUDE/agents" "$CLAUDE/skills"
 
 link() { ln -sfn "$1" "$2"; printf '  %s -> %s\n' "$2" "$1"; }
 
+# Remove links this repo previously installed that no longer resolve. A rename here
+# (pr-review-queue -> pr-review) or a removed tool (pr-radar) otherwise leaves a
+# dangling symlink on PATH and in ~/.claude, where it shadows nothing but confuses
+# everything. Only ever removes a SYMLINK whose target points inside this repo and
+# no longer exists — never a real file, never someone else's link.
+prune_stale() {
+  local dir="$1" removed=0 p tgt
+  [ -d "$dir" ] || return 0
+  for p in "$dir"/*; do
+    [ -L "$p" ] || continue
+    tgt="$(readlink "$p")"
+    case "$tgt" in "$REPO"/*) ;; *) continue;; esac
+    [ -e "$p" ] && continue           # still resolves — leave it alone
+    rm -f "$p"; printf '  removed stale %s -> %s\n' "$p" "$tgt"; removed=1
+  done
+  return 0
+}
+
+echo "pruning stale links from earlier installs:"
+prune_stale "$BIN"
+prune_stale "$CLAUDE/agents"
+prune_stale "$CLAUDE/skills"
+
 echo "bin (on PATH):"
 for f in "$REPO"/bin/*; do link "$f" "$BIN/$(basename "$f")"; done
 echo "claude agents:"
